@@ -1,0 +1,114 @@
+// ==UserScript==
+// @name         HBO Max 播放不變暗
+// @name:en      HBO Max No Dim
+// @namespace    https://github.com/glennfriend/online-user-script-public
+// @version      1.0.0
+// @description  HBO Max 播放影片時，拖時間軸、調音量或叫出控制列，畫面不再整個變暗。控制列照常顯示，只拿掉蓋在影片上的黑色漸層遮罩。
+// @author       Glenn
+// @updateURL    https://raw.githubusercontent.com/glennfriend/online-user-script-public/main/hbomax-no-dim.user.js
+// @downloadURL  https://raw.githubusercontent.com/glennfriend/online-user-script-public/main/hbomax-no-dim.user.js
+// @match        *://*.hbomax.com/*
+// @match        *://*.max.com/*
+// @grant        none
+// @run-at       document-start
+// @noframes
+// ==/UserScript==
+
+/*
+ * HBO Max 播放不變暗 — 使用說明
+ * ============================================================================
+ * 用途：HBO Max 每次顯示控制列（拖時間軸、調音量、動滑鼠）時，會在影片上下
+ *       各蓋一層黑色漸層（上方約 65%、下方約 85% 不透明），讓整個畫面變暗。
+ *       此腳本把這兩層漸層拿掉，控制列與按鈕照常顯示、照常運作。
+ *       裝好即自動運作，無需操作。
+ *
+ * 做法：只注入 CSS，不移除、不改動任何 DOM 節點（HBO Max 是 React 應用，
+ *       直接移除它管理的節點可能讓播放器出錯）。
+ *
+ * 處理的元素（實測 DOM 結構）：
+ *   [data-testid="protection_layer"]  控制列底下的「保護層」，裡面是
+ *       TopGradient / BottomGradient 兩個漸層 div。正常控制列與
+ *       QuickCatchupOverlay 內都用同一種保護層，一併處理。
+ *
+ * 刻意不處理：
+ *   - [data-testid="track_selector"] 字幕 / 音軌選單的半透明黑底：那是選單背景，
+ *     拿掉會讓選單文字難以閱讀。
+ *   - [data-testid="ratings_advisories"] 片頭分級提示的漸層：只在片頭短暫出現。
+ *
+ * 已知限制：
+ *   - 拿掉漸層後，影片很亮的畫面上，白色的控制列文字與時間會比較難看清楚。
+ *
+ * 外部相依：data-testid="protection_layer"。HBO Max 改版若換掉這個屬性，
+ * 腳本會在 console 顯示警告（見下方 SELF-CHECK），此時要更新 selector。
+ * ============================================================================
+ */
+
+(function () {
+    'use strict';
+
+    const LOG = '[HBO Max 播放不變暗 v1.0.0]';
+
+    // ── 站台描述：改版時只需要改這裡 ─────────────────────────────────────
+    const SELECTORS = {
+        video: 'video[data-testid="VideoElement"]',
+        protectionLayer: '[data-testid="protection_layer"]',
+    };
+
+    // ── 模組 1：注入 CSS ────────────────────────────────────────────────
+    function injectCss() {
+        const style = document.createElement('style');
+        style.id = 'hbomax-no-dim';
+        style.textContent = `
+            ${SELECTORS.protectionLayer},
+            ${SELECTORS.protectionLayer} > * {
+                background: none !important;
+                background-image: none !important;
+            }
+        `;
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    // ── 模組 2：自我檢查 ────────────────────────────────────────────────
+    // 播放器出現後，若在一段時間內都找不到保護層，代表網站可能改版、selector 失效，
+    // 明確在 console 警告，而不是默默沒有效果。
+    // 保護層只在控制列出現時才掛上，因此只要「出現過一次」就算通過。
+    function selfCheck() {
+        const TIMEOUT_MS = 60000;
+        let videoSeenAt = 0;
+        let done = false;
+
+        const observer = new MutationObserver(check);
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+
+        function finish() {
+            done = true;
+            observer.disconnect();
+        }
+
+        function check() {
+            if (done) return;
+            if (document.querySelector(SELECTORS.protectionLayer)) {
+                console.info(LOG, '已找到控制列遮罩，已移除變暗效果');
+                finish();
+                return;
+            }
+            if (!videoSeenAt && document.querySelector(SELECTORS.video)) {
+                videoSeenAt = Date.now();
+                setTimeout(() => {
+                    if (done) return;
+                    console.warn(LOG, `播放器已出現 ${TIMEOUT_MS / 1000} 秒，但一直找不到 ${SELECTORS.protectionLayer}。` +
+                        'HBO Max 可能改版了，腳本需要更新 selector。');
+                    finish();
+                }, TIMEOUT_MS);
+            }
+        }
+    }
+
+    for (const [name, fn] of [['injectCss', injectCss], ['selfCheck', selfCheck]]) {
+        try {
+            fn();
+        } catch (err) {
+            console.error(LOG, `${name} 失敗：`, err);
+        }
+    }
+})();
