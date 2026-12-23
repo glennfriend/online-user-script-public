@@ -2,8 +2,8 @@
 // @name         HBO Max 播放不變暗
 // @name:en      HBO Max No Dim
 // @namespace    https://github.com/glennfriend/online-user-script-public
-// @version      1.2.0
-// @description  HBO Max 播放影片時，拖時間軸、調音量或叫出控制列，畫面不再整個變暗；前進後退載入時，畫面中間也不再出現一團黑影。控制列與載入轉圈照常顯示，只拿掉蓋在影片上的黑色遮罩。
+// @version      1.3.0
+// @description  HBO Max 播放影片時，拖時間軸、調音量或叫出控制列，畫面不再整個變暗；前進後退載入時，畫面中間也不再出現一團黑影。控制列與載入轉圈照常顯示，只拿掉蓋在影片上的黑色遮罩。調整音量（例如按上下鍵）時，右上角顯示目前音量百分比。
 // @author       Glenn
 // @updateURL    https://raw.githubusercontent.com/glennfriend/online-user-script-public/main/hbomax-no-dim.user.js
 // @downloadURL  https://raw.githubusercontent.com/glennfriend/online-user-script-public/main/hbomax-no-dim.user.js
@@ -44,6 +44,16 @@
  *       這塊沒有 data-testid，只能用 styled-components 的元件名稱
  *       「StyledProtection」比對 class；改版時這裡最可能失效。
  *
+ * 音量提示（1.3.0 起）：
+ *   調整音量時（上下鍵、音量滑桿、靜音鍵都算），播放器右上角顯示「🔊 65%」，
+ *   約 1 秒後淡出；靜音或 0% 時顯示「🔇」。
+ *   - 讀的是 <video> 的 volume / muted，監聽 volumechange 事件，不攔截、不改寫
+ *     HBO Max 自己的按鍵處理，音量照樣由 HBO Max 調整與記憶。
+ *   - 只在「剛有使用者操作」（1.5 秒內按鍵、點擊或滾輪）時顯示，避免影片載入時
+ *     網站自己設定音量也跳出提示。
+ *   - 若按了上下鍵卻沒有任何 volumechange，console 會警告一次：代表 HBO Max 的
+ *     上下鍵不是調音量，或音量不是透過 <video> 控制，此功能需要調整。
+ *
  * 刻意不處理：
  *   - [data-testid="track_selector"] 字幕 / 音軌選單的半透明黑底：那是選單背景，
  *     拿掉會讓選單文字難以閱讀。
@@ -60,7 +70,7 @@
 (function () {
     'use strict';
 
-    const LOG = '[HBO Max 播放不變暗 v1.2.0]';
+    const LOG = '[HBO Max 播放不變暗 v1.3.0]';
 
     // ── 站台描述：改版時只需要改這裡 ─────────────────────────────────────
     const SELECTORS = {
@@ -118,7 +128,68 @@
         }, POLL_MS);
     }
 
-    for (const [name, fn] of [['injectCss', injectCss], ['selfCheck', selfCheck]]) {
+    // ── 模組 3：音量提示 ────────────────────────────────────────────────
+    function volumeOsd() {
+        const USER_INPUT_WINDOW_MS = 1500;   // 多久內有使用者操作，才把音量變化當成使用者調的
+        const SHOW_MS = 1000;                // 顯示多久後淡出
+        const KEY_CHECK_MS = 600;            // 按上下鍵後等多久沒 volumechange 就警告
+        let lastInputAt = 0;
+        let el = null;
+        let hideTimer = 0;
+        let keyCheckTimer = 0;
+        let warnedNoVolumeChange = false;
+
+        const markInput = () => { lastInputAt = Date.now(); };
+        for (const type of ['keydown', 'pointerdown', 'wheel']) {
+            document.addEventListener(type, markInput, { capture: true, passive: true });
+        }
+
+        // 健康檢查：按上下鍵卻一直沒有 volumechange → 誠實警告一次
+        document.addEventListener('keydown', (e) => {
+            if (warnedNoVolumeChange || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+            if (!document.querySelector(SELECTORS.video)) return;
+            clearTimeout(keyCheckTimer);
+            keyCheckTimer = setTimeout(() => {
+                warnedNoVolumeChange = true;
+                console.warn(LOG, '按了上下鍵但 <video> 沒有發生 volumechange。HBO Max 的上下鍵可能不是調音量，' +
+                    '或音量不是透過 <video> 控制，音量提示需要調整。');
+            }, KEY_CHECK_MS);
+        }, { capture: true, passive: true });
+
+        function ensureEl() {
+            // 全螢幕時只有全螢幕元素裡的東西看得到，所以每次顯示前都確認掛載位置
+            const parent = document.fullscreenElement || document.body;
+            if (!el) {
+                el = document.createElement('div');
+                el.style.cssText = [
+                    'position:fixed', 'top:24px', 'right:32px', 'z-index:2147483647',
+                    'pointer-events:none', 'padding:8px 16px', 'border-radius:10px',
+                    'background:rgba(0,0,0,.6)', 'color:#fff', 'font-size:20px', 'font-weight:600',
+                    'font-family:system-ui,sans-serif', 'letter-spacing:1px',
+                    'transition:opacity .25s', 'opacity:0',
+                ].join(';');
+            }
+            if (el.parentElement !== parent) parent.appendChild(el);
+            return el;
+        }
+
+        // volumechange 不會冒泡，用 capture 在 document 上接，換集數換 <video> 也接得到
+        document.addEventListener('volumechange', (e) => {
+            const video = e.target;
+            if (!(video instanceof HTMLMediaElement)) return;
+            clearTimeout(keyCheckTimer);                       // 有音量變化 → 健康檢查通過
+            if (Date.now() - lastInputAt > USER_INPUT_WINDOW_MS) return;
+            const vol = Math.round(video.volume * 100);
+            const silent = video.muted || vol === 0;
+            const box = ensureEl();
+            box.textContent = silent ? `🔇 ${video.muted ? '靜音' : '0%'}` : `🔊 ${vol}%`;
+            box.style.opacity = '1';
+            clearTimeout(hideTimer);
+            hideTimer = setTimeout(() => { box.style.opacity = '0'; }, SHOW_MS);
+        }, true);
+    }
+
+    for (const [name, fn] of [['injectCss', injectCss], ['selfCheck', selfCheck], ['volumeOsd', volumeOsd]]) {
         try {
             fn();
         } catch (err) {
