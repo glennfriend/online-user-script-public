@@ -2,8 +2,8 @@
 // @name         HBO Max 播放不變暗
 // @name:en      HBO Max No Dim
 // @namespace    https://github.com/glennfriend/online-user-script-public
-// @version      1.0.0
-// @description  HBO Max 播放影片時，拖時間軸、調音量或叫出控制列，畫面不再整個變暗。控制列照常顯示，只拿掉蓋在影片上的黑色漸層遮罩。
+// @version      1.1.0
+// @description  HBO Max 播放影片時，拖時間軸、調音量或叫出控制列，畫面不再整個變暗；前進後退載入時，畫面中間也不再出現一團黑影。控制列與載入轉圈照常顯示，只拿掉蓋在影片上的黑色遮罩。
 // @author       Glenn
 // @updateURL    https://raw.githubusercontent.com/glennfriend/online-user-script-public/main/hbomax-no-dim.user.js
 // @downloadURL  https://raw.githubusercontent.com/glennfriend/online-user-script-public/main/hbomax-no-dim.user.js
@@ -29,6 +29,11 @@
  *   [data-testid="protection_layer"]  控制列底下的「保護層」，裡面是
  *       TopGradient / BottomGradient 兩個漸層 div。正常控制列與
  *       QuickCatchupOverlay 內都用同一種保護層，一併處理。
+ *   [data-testid="buffering"] 裡的 StyledProtection  前進後退載入時，轉圈圖示
+ *       底下墊的黑色方塊（約 200px、blur 75px、opacity 0.75），看起來像畫面中間
+ *       一團黑影。只隱藏這塊黑底，轉圈圖示（player-ux-loading-circle）照常顯示。
+ *       這塊沒有 data-testid，只能用 styled-components 的元件名稱
+ *       「StyledProtection」比對 class；改版時這裡最可能失效。
  *
  * 刻意不處理：
  *   - [data-testid="track_selector"] 字幕 / 音軌選單的半透明黑底：那是選單背景，
@@ -46,12 +51,13 @@
 (function () {
     'use strict';
 
-    const LOG = '[HBO Max 播放不變暗 v1.0.0]';
+    const LOG = '[HBO Max 播放不變暗 v1.1.0]';
 
     // ── 站台描述：改版時只需要改這裡 ─────────────────────────────────────
     const SELECTORS = {
         video: 'video[data-testid="VideoElement"]',
         protectionLayer: '[data-testid="protection_layer"]',
+        bufferingBackdrop: '[data-testid="buffering"] [class*="StyledProtection"]',
     };
 
     // ── 模組 1：注入 CSS ────────────────────────────────────────────────
@@ -63,6 +69,9 @@
             ${SELECTORS.protectionLayer} > * {
                 background: none !important;
                 background-image: none !important;
+            }
+            ${SELECTORS.bufferingBackdrop} {
+                display: none !important;
             }
         `;
         (document.head || document.documentElement).appendChild(style);
